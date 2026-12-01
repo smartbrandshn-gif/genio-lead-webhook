@@ -31,7 +31,7 @@ check("correo Express: asunto, RTN, total; sin Tipo, Forma de pago ni Hora del p
   const p = extractRosso(req({ ...base, tipo_servicio: "comer en el restaurante", rtn_numero: "08011999123456", rtn_nombre: "Empresa X" }));
   validateRosso(p);
   const email = buildRossoEmail(p);
-  assert.equal(email.subject, "Arnie's Express - Nuevo pedido - Ana López");
+  assert.equal(email.subject, "Nuevo pedido - Ana López");
   assert.doesNotMatch(email.text, /Comer en el restaurante/);
   assert.doesNotMatch(email.text, /^Tipo:/m);
   assert.doesNotMatch(email.text, /Forma de pago/);
@@ -53,7 +53,7 @@ check("correo Express: sin RTN y modificacion (sin hora en el correo)", () => {
   assert.doesNotMatch(e1.text, /Hora del pedido/);
   assert.doesNotMatch(e1.html, /Hora del pedido/);
   const e2 = buildRossoEmail(extractRosso(req({ ...base, comentario_cliente: "MODIFICACIÓN DE PEDIDO: quitar la bebida", pedido: "MODIFICACIÓN", total: 0 })));
-  assert.equal(e2.subject, "Arnie's Express - MODIFICACIÓN DE PEDIDO: Ana López");
+  assert.equal(e2.subject, "MODIFICACIÓN DE PEDIDO: Ana López");
 });
 
 check("Arnie's sigue con su propio correo (sin Express, sin Hora del pedido)", () => {
@@ -63,6 +63,21 @@ check("Arnie's sigue con su propio correo (sin Express, sin Hora del pedido)", (
   assert.equal(email.subject, "Nuevo pedido - Ana López");
   assert.doesNotMatch(email.text, /Express/);
   assert.doesNotMatch(email.text, /Hora del pedido/);
+});
+
+check("correo Express: plato en su línea y modificadores como viñetas (término, salsa, extra huevo, refresco)", () => {
+  const pedido = "Recoger:\nLomito Arnie's, término tres cuartos\nrefresco 7 Up agrandado\nBuffalo Wings, salsa búfalo\nrefresco Pepsi\nMollete con Chorizo\nExtra huevo\n- Comentario de cocina: Sin cebolla";
+  const e = buildRossoEmail(extractRosso(req({ ...base, pedido, total: 400 })));
+  const detalle = e.text.split("Detalle:\n")[1].split("\nTotal:")[0].split("\n");
+  assert.deepEqual(detalle, ["Lomito Arnie's", "• término tres cuartos", "refresco", "• 7 Up agrandado", "Buffalo Wings", "• salsa búfalo", "refresco", "• Pepsi", "Mollete con Chorizo", "• extra huevo", "• Comentario de cocina: Sin cebolla"]);
+  assert.doesNotMatch(e.html, /Lomito Arnie&#39;s, término|Lomito Arnie's, término/);
+  assert.match(e.html, /• término tres cuartos/);
+});
+
+check("Arnie's (no Express) no cambia: sigue con el texto en línea", () => {
+  const e = buildRossoEmail(extractRosso(req({ ...base, sucursal: "Arnies", pedido: "Para llevar:\nLomito, término tres cuartos\nrefresco 7 Up" })));
+  assert.match(e.text, /Lomito, término tres cuartos/);
+  assert.match(e.text, /refresco 7 Up/);
 });
 
 if (failed) { console.error(`${failed} test(s) fallaron`); process.exit(1); }

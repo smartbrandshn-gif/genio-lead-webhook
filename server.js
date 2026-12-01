@@ -1709,6 +1709,54 @@ function buildDishPedidoEmail(p) {
   return { subject, text: lines.join("\n"), html };
 }
 
+/** Arnie's Express: nombre del plato solo en su línea y cada modificador (término, salsa, extra, refresco…) como viñeta debajo.
+ *  Acepta lo que mande el agente: «1 Lomito Arnie's, término tres cuartos», «1 refresco 7 Up agrandado», «- Comentario de cocina: …»,
+ *  «• …» ya con viñeta, «1 Extra huevo» (se pega como viñeta al Mollete anterior). Solo lo usa buildArniesExpressPedidoEmail. */
+function arniesExpressFormatItems(items) {
+  const out = [];
+  const clean = (x) => String(x || "").trim().replace(/^[·•\-–—*]\s*/, "").replace(/\s+/g, " ").replace(/[.,;]+$/, "").trim();
+  const PRICE = /\s*[—–-]\s*\d[\d,.]*\s*lempiras?\s*$/i;
+  const qtyOf = (t) => { const m = t.match(/^(\d+)\s*(?:x\s*)?(.*)$/i); return m ? [m[1], m[2]] : ["", t]; };
+  let last = -1; // índice del último plato de nivel superior (para pegarle el extra de huevo)
+  for (const raw of items) {
+    const line = String(raw || "").trim();
+    if (!line) continue;
+    const isBullet = /^[·•]/.test(line);
+    const isSub = /^[-–—]/.test(line);
+    let body = clean(line);
+    if (!body) continue;
+    if (isBullet || isSub) {
+      const rf = body.match(/^(?:\d+\s*)?(refresco)\s+(.+)$/i);
+      if (rf && !/^comentario/i.test(body)) { out.push("refresco"); out.push(`• ${clean(rf[2])}`); continue; }
+      out.push(/^comentario\s+de\s+cocina/i.test(body) ? `• ${body.replace(/^comentario\s+de\s+cocina\s*:?\s*/i, "Comentario de cocina: ")}` : `• ${body}`);
+      continue;
+    }
+    // «extra huevo» suelto → viñeta del plato anterior
+    const eh = body.match(/^(?:(\d+)\s*(?:x\s*)?)?(extra\s+(?:de\s+)?huevo)(?:\s*[—–-].*)?$/i);
+    if (eh && last >= 0) { out.push(`• ${eh[1] && eh[1] !== "1" ? eh[1] + " " : ""}${eh[2].toLowerCase()}`); continue; }
+    // refresco con sabor: «refresco» en su línea y el sabor como viñeta
+    const [q0, rest0] = qtyOf(body);
+    const rf = rest0.replace(PRICE, "").match(/^refresco\s+(.+)$/i);
+    if (rf) { out.push(`${q0 ? q0 + " " : ""}refresco`); out.push(`• ${clean(rf[1])}`); continue; }
+    // plato + modificadores en la misma línea (coma, punto y coma o paréntesis)
+    let price = "";
+    const pm = body.match(PRICE);
+    if (pm) { price = pm[0].replace(/^\s*[—–-]\s*/, " — "); body = body.replace(PRICE, ""); }
+    let mods = [];
+    const par = body.match(/^(.*?)\s*\(([^)]*(?:t[eé]rmino|salsa|extra|sin |con )[^)]*)\)\s*$/i);
+    if (par) { body = par[1]; mods = par[2].split(/\s*[,;]\s*/); }
+    else {
+      const parts = body.split(/\s*[,;]\s+|\s*[,;](?=\S)/);
+      body = parts.shift();
+      mods = parts;
+    }
+    out.push(`${clean(body)}${price}`);
+    last = out.length - 1;
+    for (const m of mods) { const c = clean(m); if (c) out.push(`• ${c.replace(/^(t[eé]rmino|salsa)\s*:\s*/i, "$1 ")}`); }
+  }
+  return out;
+}
+
 /** Arnie's Express: copia de buildDishPedidoEmail (con «Hora del pedido»). Solo para recoger; asunto «Arnie's Express - …». No afecta a Arnie's ni a Dish. */
 function buildArniesExpressPedidoEmail(p) {
   p = { ...p };
@@ -1749,12 +1797,12 @@ function buildArniesExpressPedidoEmail(p) {
     if (nota && nota !== "Ninguno") extraRows = [["Nota general", nota]];
   }
 
-  const items = parsed.items.filter((it) => {
+  const items = arniesExpressFormatItems(parsed.items.filter((it) => {
     const s = String(it).trim();
     if (/^\s*[-–—*·•]?\s*(cantidad|precio unitario|subtotal)\s*:/i.test(s)) return false;
     if (/^\s*[-–—*·•]?\s*extra\s*(:.*)?$/i.test(s)) return false;
     return true;
-  });
+  }));
   const lines = [
     isMod ? "MODIFICACIÓN DE PEDIDO" : "Nuevo pedido",
     "",
@@ -3513,6 +3561,7 @@ export {
   parseArniesPedido,
   buildArniesPedidoEmail,
   buildArniesExpressPedidoEmail,
+  arniesExpressFormatItems,
   rossoSucursal,
   buildArniesReservaEmail,
   applyDishPedidoFields,
