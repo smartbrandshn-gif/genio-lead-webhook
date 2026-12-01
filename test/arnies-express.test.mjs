@@ -1,6 +1,6 @@
 process.env.GENIO_NO_LISTEN = "1";
 import assert from "node:assert/strict";
-import { buildRossoEmail, extractRosso, validateRosso, rossoSucursal } from "../server.js";
+import { buildRossoEmail, extractRosso, validateRosso, rossoSucursal, parseArniesPedido, arniesExpressFormatItems } from "../server.js";
 
 let failed = 0;
 const check = (name, fn) => { try { fn(); console.log(`ok  ${name}`); } catch (e) { failed++; console.error(`FAIL ${name}`); console.error(e?.stack || e); } };
@@ -79,6 +79,60 @@ check("Arnie's (no Express) no cambia: sigue con el texto en línea", () => {
   assert.match(e.text, /Lomito, término tres cuartos/);
   assert.match(e.text, /refresco 7 Up/);
 });
+
+check("correo Express: variantes de salsa (en/con/raya/línea siguiente/nombre solo) quedan como viñeta", () => {
+  const fmt = (pedido) => arniesExpressFormatItems(parseArniesPedido(pedido).items);
+  const wings = (pedido) => {
+    const items = fmt(pedido);
+    assert.equal(items[0].replace(/^\d+\s+/, ""), "Buffalo Wings");
+    assert.equal(items[1], "• salsa búfalo");
+  };
+  wings("Recoger:\nBuffalo Wings, salsa búfalo");
+  wings("Recoger:\nBuffalo Wings, salsa bufalo");
+  wings("Recoger:\nBuffalo Wings, búfalo");
+  wings("Recoger:\nBuffalo Wings, salsa: búfalo");
+  wings("Recoger:\nBuffalo Wings (salsa búfalo)");
+  wings("Recoger:\nBuffalo Wings salsa búfalo");
+  wings("Recoger:\nBuffalo Wings\nsalsa búfalo");
+  wings("Recoger:\nBuffalo Wings\nbúfalo");
+  wings("Recoger:\nBuffalo Wings\n• salsa búfalo");
+  wings("Recoger:\nBuffalo Wings bañadas en búfalo");
+  assert.deepEqual(fmt("Recoger:\nBuffalo Wings en barbacoa"), ["Buffalo Wings", "• salsa barbacoa"]);
+  assert.deepEqual(fmt("Recoger:\nBuffalo Wings en salsa barbacoa"), ["Buffalo Wings", "• salsa barbacoa"]);
+  assert.deepEqual(fmt("Recoger:\nBuffalo Wings\nbarbacoa"), ["Buffalo Wings", "• salsa barbacoa"]);
+  for (const pedido of [
+    "Recoger:\nBoneless Buffalo - salsa honey mustard",
+    "Recoger:\nBoneless Buffalo — salsa honey mustard",
+    "Recoger:\nBoneless Buffalo – salsa honey mustard",
+    "Recoger:\nBoneless Buffalo con honey mustard",
+    "Recoger:\nBoneless Buffalo con salsa honey mustard",
+    "Recoger:\nBoneless Buffalo salsa honey mustard",
+    "Recoger:\nBoneless Buffalo en salsa honey mustard",
+    "Recoger:\nBoneless Buffalo\nhoney mustard",
+    "Recoger:\nBoneless Buffalo\nsalsa honey mustard",
+  ]) {
+    const items = fmt(pedido);
+    assert.equal(items[0], "Boneless Buffalo", pedido);
+    assert.equal(items[1], "• salsa honey mustard", pedido);
+    assert.equal(items.length, 2, pedido);
+  }
+  // «Boneless Buffalo» no se parte: Buffalo del nombre no es la salsa
+  assert.deepEqual(fmt("Recoger:\nBoneless Buffalo"), ["Boneless Buffalo"]);
+  assert.deepEqual(fmt("Recoger:\n1 Boneless Buffalo — 185 lempiras"), ["1 Boneless Buffalo — 185 lempiras"]);
+  assert.deepEqual(fmt("Recoger:\nBoneless Buffalo en salsa honey mustard — 185 lempiras"), ["Boneless Buffalo — 185 lempiras", "• salsa honey mustard"]);
+  assert.deepEqual(fmt("Recoger:\n2 Buffalo Wings en honey mustard\nrefresco Pepsi"), ["2 Buffalo Wings", "• salsa honey mustard", "refresco", "• Pepsi"]);
+  const e = buildRossoEmail(extractRosso(req({
+    ...base,
+    pedido: "Recoger:\nBuffalo Wings, salsa búfalo\nrefresco Pepsi\nBoneless Buffalo - salsa honey mustard\nrefresco 7 Up",
+    total: 415,
+  })));
+  const detalle = e.text.split("Detalle:\n")[1].split("\nTotal:")[0].split("\n");
+  assert.deepEqual(detalle, ["Buffalo Wings", "• salsa búfalo", "refresco", "• Pepsi", "Boneless Buffalo", "• salsa honey mustard", "refresco", "• 7 Up"]);
+  assert.match(e.html, /• salsa búfalo/);
+  assert.match(e.html, /• salsa honey mustard/);
+  assert.doesNotMatch(e.html, /Buffalo Wings, salsa|Boneless Buffalo - salsa|Boneless Buffalo — salsa/);
+});
+
 
 if (failed) { console.error(`${failed} test(s) fallaron`); process.exit(1); }
 console.log("arnies-express: todo ok");

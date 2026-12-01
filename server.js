@@ -1712,12 +1712,57 @@ function buildDishPedidoEmail(p) {
 /** Arnie's Express: nombre del plato solo en su línea y cada modificador (término, salsa, extra, refresco…) como viñeta debajo.
  *  Acepta lo que mande el agente: «1 Lomito Arnie's, término tres cuartos», «1 refresco 7 Up agrandado», «- Comentario de cocina: …»,
  *  «• …» ya con viñeta, «1 Extra huevo» (se pega como viñeta al Mollete anterior). Solo lo usa buildArniesExpressPedidoEmail. */
+function arniesExpressNormSalsa(name) {
+  const n = String(name || "").replace(/\s+/g, " ").trim();
+  if (/^b[uú]falo$/i.test(n)) return "salsa búfalo";
+  if (/^barbacoa$/i.test(n)) return "salsa barbacoa";
+  if (/^honey\s*-?\s*mustard$/i.test(n)) return "salsa honey mustard";
+  return "";
+}
+
+/** Nombre de salsa conocido (búfalo, barbacoa, honey mustard), con o sin la palabra «salsa». */
+const ARNIES_EXPRESS_SALSA_NAME = "(?:b[uú]falo|barbacoa|honey\\s*-?\\s*mustard)";
+const ARNIES_EXPRESS_SALSA_ONLY = new RegExp(`^(?:salsa\\s*:?\\s*)?(${ARNIES_EXPRESS_SALSA_NAME})$`, "i");
+// Tras coma, punto y coma o raya: «, búfalo», «- salsa honey mustard», «— en barbacoa»
+const ARNIES_EXPRESS_SALSA_CONN = "(?:(?:bañad[oa]s?\\s+)?(?:en|con)\\s+(?:salsa\\s*:?\\s*)?|salsa\\s*:?\\s+)";
+const ARNIES_EXPRESS_SALSA_AFTER_SEP = new RegExp(
+  `^(.*?)(?:\\s*[,;]\\s*|\\s+[—–-]\\s+)(?:${ARNIES_EXPRESS_SALSA_CONN})?(${ARNIES_EXPRESS_SALSA_NAME})$`,
+  "i"
+);
+// Sin coma: hay que exigir en/con/salsa para no partir «Boneless Buffalo» (Buffalo ≠ salsa búfalo)
+const ARNIES_EXPRESS_SALSA_AFTER_WORD = new RegExp(
+  `^(.*?)\\s+${ARNIES_EXPRESS_SALSA_CONN}(${ARNIES_EXPRESS_SALSA_NAME})$`,
+  "i"
+);
+
+function arniesExpressSalsaBullet(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  const m = t.match(ARNIES_EXPRESS_SALSA_ONLY);
+  return m ? arniesExpressNormSalsa(m[1]) : "";
+}
+
+function arniesExpressSplitSalsa(text) {
+  const t = String(text || "").replace(/\s+/g, " ").trim();
+  const m = t.match(ARNIES_EXPRESS_SALSA_AFTER_SEP) || t.match(ARNIES_EXPRESS_SALSA_AFTER_WORD);
+  if (!m) return null;
+  const dish = m[1].trim();
+  const salsa = arniesExpressNormSalsa(m[2]);
+  if (!dish || !salsa) return null;
+  return { dish, salsa };
+}
+
+/** Arnie's Express: nombre del plato solo en su línea y cada modificador (término, salsa, extra, refresco…) como viñeta debajo.
+ *  Acepta lo que mande el agente: «1 Lomito Arnie's, término tres cuartos», «1 refresco 7 Up agrandado», «- Comentario de cocina: …»,
+ *  «• …» ya con viñeta, «1 Extra huevo» (se pega como viñeta al Mollete anterior). Salsa de Buffalo Wings / Boneless Buffalo:
+ *  «, salsa búfalo», «en barbacoa», «- salsa honey mustard», «con honey mustard», «salsa honey mustard» en la misma línea,
+ *  o la salsa en la línea siguiente (con o sin la palabra «salsa»). Solo lo usa buildArniesExpressPedidoEmail. */
 function arniesExpressFormatItems(items) {
   const out = [];
   const clean = (x) => String(x || "").trim().replace(/^[·•\-–—*]\s*/, "").replace(/\s+/g, " ").replace(/[.,;]+$/, "").trim();
   const PRICE = /\s*[—–-]\s*\d[\d,.]*\s*lempiras?\s*$/i;
   const qtyOf = (t) => { const m = t.match(/^(\d+)\s*(?:x\s*)?(.*)$/i); return m ? [m[1], m[2]] : ["", t]; };
-  let last = -1; // índice del último plato de nivel superior (para pegarle el extra de huevo)
+  let last = -1; // índice del último plato de nivel superior (para pegarle el extra de huevo o una salsa suelta)
+  const pushSalsa = (salsa) => { out.push(`• ${salsa}`); };
   for (const raw of items) {
     const line = String(raw || "").trim();
     if (!line) continue;
@@ -1726,11 +1771,19 @@ function arniesExpressFormatItems(items) {
     let body = clean(line);
     if (!body) continue;
     if (isBullet || isSub) {
+      const salsa = arniesExpressSalsaBullet(body);
+      if (salsa) { pushSalsa(salsa); continue; }
       const rf = body.match(/^(?:\d+\s*)?(refresco)\s+(.+)$/i);
       if (rf && !/^comentario/i.test(body)) { out.push("refresco"); out.push(`• ${clean(rf[2])}`); continue; }
       out.push(/^comentario\s+de\s+cocina/i.test(body) ? `• ${body.replace(/^comentario\s+de\s+cocina\s*:?\s*/i, "Comentario de cocina: ")}` : `• ${body}`);
       continue;
     }
+    // línea suelta que es solo una salsa (con o sin la palabra «salsa») → viñeta del plato anterior
+    const salsaOnly = arniesExpressSalsaBullet(body.replace(PRICE, ""));
+    if (salsaOnly) { pushSalsa(salsaOnly); continue; }
+    // «término …» suelto, en la línea debajo del plato (igual que la salsa)
+    const termOnly = body.replace(PRICE, "").match(/^(t[eé]rmino(?:\s*:)?\s+.+)$/i);
+    if (termOnly && last >= 0) { out.push(`• ${clean(termOnly[1])}`); continue; }
     // «extra huevo» suelto → viñeta del plato anterior
     const eh = body.match(/^(?:(\d+)\s*(?:x\s*)?)?(extra\s+(?:de\s+)?huevo)(?:\s*[—–-].*)?$/i);
     if (eh && last >= 0) { out.push(`• ${eh[1] && eh[1] !== "1" ? eh[1] + " " : ""}${eh[2].toLowerCase()}`); continue; }
@@ -1738,10 +1791,17 @@ function arniesExpressFormatItems(items) {
     const [q0, rest0] = qtyOf(body);
     const rf = rest0.replace(PRICE, "").match(/^refresco\s+(.+)$/i);
     if (rf) { out.push(`${q0 ? q0 + " " : ""}refresco`); out.push(`• ${clean(rf[1])}`); continue; }
-    // plato + modificadores en la misma línea (coma, punto y coma o paréntesis)
+    // plato + modificadores en la misma línea (coma, punto y coma, raya, paréntesis, «en/con/salsa …»)
     let price = "";
     const pm = body.match(PRICE);
-    if (pm) { price = pm[0].replace(/^\s*[—–-]\s*/, " — "); body = body.replace(PRICE, ""); }
+    if (pm) { price = pm[0].replace(/^\s*[—–-]\s*/, " — "); body = body.replace(PRICE, "").trim(); }
+    const splitSalsa = arniesExpressSplitSalsa(body);
+    if (splitSalsa) {
+      out.push(`${clean(splitSalsa.dish)}${price}`);
+      last = out.length - 1;
+      pushSalsa(splitSalsa.salsa);
+      continue;
+    }
     let mods = [];
     const par = body.match(/^(.*?)\s*\(([^)]*(?:t[eé]rmino|salsa|extra|sin |con )[^)]*)\)\s*$/i);
     if (par) { body = par[1]; mods = par[2].split(/\s*[,;]\s*/); }
@@ -1752,7 +1812,12 @@ function arniesExpressFormatItems(items) {
     }
     out.push(`${clean(body)}${price}`);
     last = out.length - 1;
-    for (const m of mods) { const c = clean(m); if (c) out.push(`• ${c.replace(/^(t[eé]rmino|salsa)\s*:\s*/i, "$1 ")}`); }
+    for (const m of mods) {
+      const c = clean(m);
+      if (!c) continue;
+      const salsa = arniesExpressSalsaBullet(c);
+      out.push(salsa ? `• ${salsa}` : `• ${c.replace(/^(t[eé]rmino|salsa)\s*:\s*/i, "$1 ")}`);
+    }
   }
   return out;
 }
