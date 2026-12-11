@@ -775,6 +775,49 @@ function handleCalcularTotal(req, res) {
 app.post("/webhooks/calcular-total", handleCalcularTotal);
 app.post("/webhooks/calcular", handleCalcularTotal);
 
+// Arnie's Express: día y hora exactos en Honduras (America/Tegucigalpa) y disponibilidad de desayunos. Solo lectura, sin email.
+const ARNIES_EXPRESS_DIAS_ES = { Sun: "domingo", Mon: "lunes", Tue: "martes", Wed: "miércoles", Thu: "jueves", Fri: "viernes", Sat: "sábado" };
+const ARNIES_EXPRESS_HORARIO_DESAYUNOS = "Lunes a viernes de 8:00 A.M. a 10:30 A.M.";
+const ARNIES_EXPRESS_HORARIO_GENERAL = "Lunes a viernes de 8:00 A.M. a 8:00 P.M.; sábado y domingo de 11:00 A.M. a 7:30 P.M.";
+const ARNIES_EXPRESS_MSG_DESAYUNOS_NO = "NO disponibles ahora. El desayuno es solo de lunes a viernes, de ocho a diez y media de la mañana; después de las diez y media ya no se vende desayuno.";
+function arniesExpressHorario(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Tegucigalpa",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now);
+  const get = (t) => (parts.find((p) => p.type === t) || {}).value || "";
+  const dia = ARNIES_EXPRESS_DIAS_ES[get("weekday")] || get("weekday");
+  let hour = Number(get("hour"));
+  if (hour === 24) hour = 0; // algunos engines devuelven 24 para medianoche
+  const minute = Number(get("minute"));
+  const esEntreSemana = !["sábado", "domingo"].includes(dia);
+  const minutos = hour * 60 + minute;
+  const desayunos = esEntreSemana && minutos >= 8 * 60 && minutos <= 10 * 60 + 30;
+  const abierto = esEntreSemana
+    ? minutos >= 8 * 60 && minutos <= 20 * 60
+    : minutos >= 11 * 60 && minutos <= 19 * 60 + 30;
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  return {
+    ok: true,
+    dia_semana: dia,
+    hora_actual_honduras: `${h12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "A.M." : "P.M."}`,
+    restaurante_abierto: abierto,
+    desayunos_disponibles: desayunos,
+    mensaje_desayunos: desayunos ? "Desayunos disponibles ahora." : ARNIES_EXPRESS_MSG_DESAYUNOS_NO,
+    horario_desayunos: ARNIES_EXPRESS_HORARIO_DESAYUNOS,
+    horario_general: ARNIES_EXPRESS_HORARIO_GENERAL,
+  };
+}
+function handleHorarioArniesExpress(req, res) {
+  const auth = checkSecret(req);
+  if (!auth.ok) return res.status(auth.status).json({ ok: false, error: auth.error });
+  return res.json(arniesExpressHorario(new Date()));
+}
+app.post("/webhooks/horario-arnies-express", handleHorarioArniesExpress);
+
 app.post("/webhooks/enviar-lead", handleLead);
 app.post("/webhooks/lead", handleLead);
 
@@ -3910,6 +3953,7 @@ if (isDirectRun) {
 
 export {
   app,
+  arniesExpressHorario,
   buildFincaZunaInfoEmail,
   buildTransmundoEmail,
   extractTransmundo,
