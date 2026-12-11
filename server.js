@@ -1823,8 +1823,307 @@ function arniesExpressFormatItems(items) {
 }
 
 /** Arnie's Express: copia de buildDishPedidoEmail (con «Hora del pedido»). Solo para recoger; asunto «Arnie's Express - …». No afecta a Arnie's ni a Dish. */
+// ───────────────────────── Arnie's Express: detalle del pedido en viñetas (solo correo de Arnie's Express) ─────────────────────────
+/** Arnie's Express: agrupa el pedido en platos (viñeta en negrita) con sus modificadores debajo (refresco, salsa, término, extra, comentario),
+ *  más chicos y en gris, unidos con « · ». Lee el texto como lo mande el agente: una línea por plato, modificadores en la misma línea
+ *  («con refresco 7 Up», «en salsa honey mustard», «, salsa búfalo», «(término medio)») o en la línea siguiente (con o sin «- »/«• »).
+ *  Si no puede separar algo, lo muestra completo: nunca se pierde texto. Solo lo usa buildArniesExpressPedidoEmail. */
+const SALSA = "(?:b[uú]falo|barbacoa|honey\\s*-?\\s*mustard)";
+const DRINK = "(?:refrescos?|sodas?|aguas?|limonadas?|jamaica|t[eé]\\s+fr[ií]o|pepsi|7\\s*up|coca(?:\\s*-?\\s*cola)?)";
+const MOD_KW = "(?:refrescos?|sodas?|salsas?|t[eé]rminos?|extras?|aderezos?|comentarios?|sin|con|bebidas?|agrandad[oa]s?|bañad[oa]s?)";
+const CONN = "(?:\\s*[,;]\\s*|\\s+[—–-]\\s+|\\s+)";
+const axNorm = (x) => String(x ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+const stripBullet = (x) => axNorm(x).replace(/^[·•\-–—*]\s*/, "").trim();
+const cap = (x) => (x ? x.charAt(0).toUpperCase() + x.slice(1) : x);
+const cleanEnd = (x) => axNorm(x).replace(/[\s.,;:]+$/, "").trim();
+
+const MENU_NAMES = [
+  "Desayuno Típico", "Desayuno Americano", "Huevo con Chicharrón y Cilantro", "Panqueques Arnie's", "Desayuno Ranchero",
+  "Burritas Arnie's", "Mollete con Chorizo",
+  "Parrillada Personal", "Lomito Arnie's", "Bacon Burger", "Buffalo Wings", "Alitas y Costillas", "Típico de Pollo",
+  "Hamburguesa con Queso", "Nachos de Pollo", "Chicken Fingers", "Cochinita Pibil", "Boneless Buffalo", "Sopa de Tortilla", "Chuleta Arnie's",
+  "Tortillas", "Rice & Beans", "Rice and Beans", "Frijoles Fritos", "Tajadas de Plátano", "Papas Fritas",
+  "Chuleta", "Chorizo", "Carnita", "Pechuga de Pollo", "Agua embotellada Zen",
+];
+const axFold = (x) => axNorm(x).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’`´]/g, "'");
+const MENU_FOLDED = MENU_NAMES.map(axFold).sort((a, b) => b.length - a.length);
+function startsWithMenuItem(text) {
+  const t = axFold(text).replace(/^\d+\s*(?:x\s*)?/, "");
+  return MENU_FOLDED.some((n) => t.startsWith(n));
+}
+
+const PRICE_TAIL = /\s*[—–-]\s*\d[\d,.]*\s*(?:lempiras?|lps?\.?)\s*$/i;
+const REFRESCO_INTRO = new RegExp(`${CONN}(?:con\\s+|y\\s+|m[aá]s\\s+)?(?:(?:su|un|una|el|la)\\s+)?(?:refresco|soda)\\b\\s*:?\\s*`, "i");
+const SALSA_INTRO = new RegExp(`${CONN}(?:(?:bañad[oa]s?\\s+)?(?:en|con)\\s+(?:la\\s+)?(?:salsa\\s*:?\\s*)?|salsa\\s*:?\\s+)(${SALSA})\\b`, "i");
+const SALSA_INTRO_SEP = new RegExp(`(?:\\s*[,;]\\s*|\\s+[—–-]\\s+)(${SALSA})\\b`, "i");
+const TERMINO_INTRO = new RegExp(`${CONN}t[eé]rmino\\b\\s*:?\\s*`, "i");
+const EXTRA_HUEVO_INTRO = new RegExp(`${CONN}(?:con\\s+)?(?:(\\d+)\\s*(?:x\\s*)?)?extra\\s+(?:de\\s+)?huevo\\b`, "i");
+const COMENTARIO_INTRO = new RegExp(`${CONN}comentario\\s+de\\s+cocina\\s*:?\\s*`, "i");
+
+function findIntros(s) {
+  const found = [];
+  const add = (re, kind, valueFromMatch) => {
+    const m = s.match(re);
+    if (!m || m.index === 0) return;
+    if (!cleanEnd(s.slice(0, m.index))) return;
+    found.push({ index: m.index, end: m.index + m[0].length, kind, value: valueFromMatch ? m[1] : null, m });
+  };
+  add(REFRESCO_INTRO, "refresco");
+  add(SALSA_INTRO, "salsa", true);
+  add(SALSA_INTRO_SEP, "salsa", true);
+  add(TERMINO_INTRO, "termino");
+  add(EXTRA_HUEVO_INTRO, "extra");
+  add(COMENTARIO_INTRO, "comentario");
+  found.sort((a, b) => a.index - b.index || b.end - a.end);
+  const out = [];
+  for (const f of found) if (!out.length || f.index >= out[out.length - 1].end) out.push(f);
+  return out;
+}
+
+function salsaLabel(v) {
+  let t = cleanEnd(v).replace(/^(?:salsa\s*:?\s*)?/i, "");
+  if (/^b[uú]falo$/i.test(t)) t = "búfalo";
+  if (/^honey\s*-?\s*mustard$/i.test(t)) t = "honey mustard";
+  return `Salsa ${t}`;
+}
+function refrescoLabel(v) {
+  let t = cleanEnd(v).replace(/^(?:refrescos?|sodas?)\s*:?\s*/i, "");
+  return t ? `Refresco: ${t}` : "Refresco";
+}
+function terminoLabel(v) {
+  const t = cleanEnd(v).replace(/^t[eé]rmino\s*:?\s*/i, "");
+  return t ? `Término: ${t}` : "Término";
+}
+
+/** Clasifica un fragmento suelto como modificador; null si no lo es. */
+function classifyModifier(text) {
+  const t = cleanEnd(stripBullet(text));
+  if (!t) return null;
+  let m;
+  if ((m = t.match(/^comentario\s+de\s+cocina\s*:?\s*(.*)$/i))) return { kind: "comentario", label: m[1].trim() ? `Comentario de cocina: ${cleanEnd(m[1])}` : "Comentario de cocina" };
+  if (/^t[eé]rmino\b/i.test(t)) return { kind: "termino", label: terminoLabel(t) };
+  if ((m = t.match(/^(?:(\d+)\s*(?:x\s*)?)?(extra\s+(?:de\s+)?huevo)$/i))) return { kind: "extra", label: `${m[1] && m[1] !== "1" ? m[1] + " " : ""}Extra huevo` };
+  if ((m = t.match(new RegExp(`^(?:salsa\\s*:?\\s*)?(${SALSA})$`, "i"))) || (m = t.match(/^(?:(?:bañad[oa]s?\s+)?(?:en|con)\s+)?salsa\s*:?\s*(.+)$/i))) return { kind: "salsa", label: salsaLabel(m[1]) };
+  if ((m = t.match(/^(?:(?:con|y)\s+)?(?:(?:su|un|una|el|la)\s+)?(?:refrescos?|sodas?)\b\s*:?\s*(.*)$/i))) return { kind: "refresco", label: refrescoLabel(m[1]) };
+  return null;
+}
+
+function isDrinkTitle(title) {
+  return new RegExp(`^\\d*\\s*(?:x\\s*)?${DRINK}\\b`, "i").test(axFold(title)) || /^agua embotellada/i.test(axFold(title));
+}
+
+function splitTopLevel(text, sepRe) {
+  // divide por separador fuera de paréntesis
+  const parts = [];
+  let depth = 0, cur = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "(") depth++;
+    if (ch === ")") depth = Math.max(0, depth - 1);
+    if (depth === 0 && sepRe.test(ch)) { parts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+/** Divide «A con refresco X y 1 B ...» en trozos separados por coma, «y», «+» o raya. */
+const NEW_ITEM_SEP = /\s*(?:[,;]|\s+[—–-]\s+|\s+y\s+|\s*\+\s*)\s*/gi;
+const QTY_START = /^\d+\s*(?:x\s*)?(?=[A-Za-zÁÉÍÓÚÑáéíóúñ])/;
+
+function isNewItemPiece(piece) {
+  const t = cleanEnd(stripBullet(piece));
+  if (!t || classifyModifier(t)) return false;
+  if (/^\d[\d,.]*\s*(?:lempiras?|lps?\.?)\b/i.test(t)) return false; // «— 185 lempiras» es precio, no plato
+  return QTY_START.test(t) || startsWithMenuItem(t);
+}
+
+/** Divide «A con refresco X y 1 B ...» en trozos, cada uno un plato (separadores fuera de paréntesis). */
+function splitNewItemsInLine(line) {
+  const s = axNorm(line);
+  const cuts = [];
+  let depth = 0;
+  const re = new RegExp(NEW_ITEM_SEP.source, "gi");
+  let m;
+  while ((m = re.exec(s))) {
+    const before = s.slice(0, m.index);
+    depth = (before.match(/\(/g) || []).length - (before.match(/\)/g) || []).length;
+    if (depth > 0) continue;
+    if (m.index === 0) continue;
+    const after = s.slice(m.index + m[0].length);
+    if (isNewItemPiece(after)) cuts.push([m.index, m.index + m[0].length]);
+  }
+  const parts = [];
+  let pos = 0;
+  for (const [a, b] of cuts) { parts.push(s.slice(pos, a)); pos = b; }
+  parts.push(s.slice(pos));
+  return parts.map((x) => x.trim()).filter(Boolean);
+}
+
+/** Reparte un texto suelto (cola de un modificador) entre modificadores y platos nuevos. */
+function distributeTail(text, mods, extraItems) {
+  for (const piece of splitTopLevel(text, /[,;]/)) {
+    for (const sub of splitNewItemsInLine(piece)) {
+      if (isNewItemPiece(sub)) { extraItems.push(sub); continue; }
+      const c = classifyModifier(sub);
+      mods.push(c || { kind: "otro", label: cleanEnd(sub) });
+    }
+  }
+}
+
+/** Parte una línea de UN plato en { dish, mods:[{kind,label}], extraItems } */
+function splitDishLine(line) {
+  let s = cleanEnd(stripBullet(line));
+  let price = "";
+  const pm = s.match(PRICE_TAIL);
+  if (pm && cleanEnd(s.slice(0, pm.index))) { price = " " + axNorm(pm[0]).replace(/^[—–-]\s*/, "— "); s = s.slice(0, pm.index).trim(); }
+  const mods = [];
+  const extraItems = [];
+  const parenMods = [];
+  // paréntesis final con modificadores
+  const par = s.match(/^(.*?)\s*\(([^()]*)\)(.*)$/);
+  if (par && par[1].trim() && new RegExp(`\\b${MOD_KW}\\b|\\b${SALSA}\\b`, "i").test(par[2]) && !/^\s*\d/.test(par[2])) {
+    const after = par[3].trim();
+    s = par[1].trim() + (after ? (/^[,;]/.test(after) ? " " : " ") + after : "");
+    for (const piece of splitTopLevel(par[2], /[,;]/)) {
+      const c = classifyModifier(piece);
+      parenMods.push(c || { kind: "otro", label: cleanEnd(piece) });
+    }
+  }
+  const intros = findIntros(s);
+  if (!intros.length) {
+    const pieces = splitTopLevel(s, /[,;]/);
+    const dish = pieces.shift() || s;
+    for (const piece of pieces) {
+      if (isNewItemPiece(piece)) { extraItems.push(piece); continue; }
+      const c = classifyModifier(piece);
+      mods.push(c || { kind: "otro", label: cleanEnd(piece) });
+    }
+    return { dish: cleanEnd(dish) + price, mods: [...parenMods, ...mods], extraItems };
+  }
+  const dish = cleanEnd(s.slice(0, intros[0].index));
+  for (let i = 0; i < intros.length; i++) {
+    const it = intros[i];
+    const stop = i + 1 < intros.length ? intros[i + 1].index : s.length;
+    const seg = s.slice(it.end, stop);
+    if (it.kind === "salsa") {
+      mods.push({ kind: "salsa", label: salsaLabel(it.value || seg) });
+      if (it.value) distributeTail(seg, mods, extraItems);
+      continue;
+    }
+    if (it.kind === "extra") {
+      const q = (it.m[1] && it.m[1] !== "1") ? it.m[1] + " " : "";
+      mods.push({ kind: "extra", label: `${q}Extra huevo` });
+      distributeTail(seg, mods, extraItems);
+      continue;
+    }
+    // el segmento puede traer comas o «y»: «7 Up, término medio», «7 Up y 1 Boneless…»
+    const subs = [];
+    for (const piece of splitTopLevel(seg, /[,;]/)) subs.push(...splitNewItemsInLine(piece));
+    const first = subs.shift() || "";
+    if (it.kind === "refresco") mods.push({ kind: "refresco", label: refrescoLabel(first) });
+    else if (it.kind === "termino") mods.push({ kind: "termino", label: terminoLabel(first) });
+    else if (it.kind === "comentario") mods.push({ kind: "comentario", label: first ? `Comentario de cocina: ${cleanEnd(first)}` : "Comentario de cocina" });
+    for (const sub of subs) {
+      if (isNewItemPiece(sub)) { extraItems.push(sub); continue; }
+      const c = classifyModifier(sub);
+      mods.push(c || { kind: "otro", label: cleanEnd(sub) });
+    }
+  }
+  return { dish: dish + price, mods: [...parenMods, ...mods], extraItems };
+}
+
+function arniesExpressBulletGroups(items) {
+  const lines = [];
+  for (const raw of Array.isArray(items) ? items : [items]) {
+    for (const l of String(raw ?? "").split(/\r?\n/)) {
+      if (!axNorm(l)) continue;
+      if (/^[·•\-–—*]\s*/.test(axNorm(l))) { lines.push(axNorm(l)); continue; }
+      lines.push(...splitNewItemsInLine(l));
+    }
+  }
+  const groups = [];
+  let cur = null;
+  const newGroup = (title, kind = "dish") => { const g = { title, details: [], kind }; groups.push(g); cur = g; return g; };
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
+    const isBullet = /^[·•\-–—*]\s*/.test(line);
+    const body = stripBullet(line);
+    if (/^\s*(?:recoger|para\s+recoger|para\s+llevar)\s*:?\s*$/i.test(body)) continue;
+    // «refresco» solo en su línea y el sabor debajo
+    if (/^(?:refrescos?|sodas?)\s*:?$/i.test(body) && li + 1 < lines.length) {
+      const nxt = stripBullet(lines[li + 1]);
+      if (!classifyModifier(nxt) && !startsWithMenuItem(nxt)) {
+        li++;
+        if (cur && cur.kind !== "drink" && !cur.details.some((d) => d.kind === "refresco")) { cur.details.push({ kind: "refresco", label: refrescoLabel(nxt) }); continue; }
+        newGroup(`Refresco ${cleanEnd(nxt)}`, "drink");
+        continue;
+      }
+    }
+    const mod = classifyModifier(body);
+    if (mod && (isBullet || cur)) {
+      if (cur) {
+        if (mod.kind === "refresco" && cur.kind === "drink" && !isBullet) { newGroup(cap(cleanEnd(body)), "drink"); continue; }
+        cur.details.push(mod); continue;
+      }
+    }
+    if (mod && mod.kind === "refresco") { newGroup(cap(cleanEnd(body)), "drink"); continue; }
+    const queue = [line];
+    while (queue.length) {
+      const piece = queue.shift();
+      const r = splitDishLine(piece);
+      const title = r.dish || cleanEnd(stripBullet(piece));
+      const g = newGroup(title, isDrinkTitle(title) ? "drink" : "dish");
+      g.details.push(...r.mods);
+      queue.unshift(...r.extraItems);
+    }
+  }
+  // Seguridad: si no quedó ningún plato pero venía texto, mostrarlo completo como viñeta
+  if (!groups.length) {
+    const all = (Array.isArray(items) ? items : [items]).map((x) => axNorm(x)).filter(Boolean).join(" ");
+    if (all) groups.push({ title: all, details: [], kind: "dish" });
+  }
+  return groups.map((g) => ({ title: g.title, details: g.details.map((d) => d.label) }));
+}
+
+/** Arnie's Express: bloque «Detalle del pedido» en viñetas (solo HTML de Arnie's Express).
+ *  Cada plato es una viñeta en negrita; sus modificadores (refresco, salsa, término, extra, comentario) van debajo,
+ *  más chicos y en gris, unidos con « · ». Tablas + estilos inline para Gmail, Outlook e iOS Mail. */
+function arniesExpressBulletsHtml(groups, total, extra = []) {
+  const F = "font-family:Arial,Helvetica,sans-serif;";
+  const ACCENT = "#166534", ACCENT_BG = "#f0fdf4";
+  const rows = groups.map((g, i) => {
+    const last = i === groups.length - 1 && !extra.length;
+    const border = last ? "" : "border-bottom:1px solid #f1f1f1;";
+    const detail = g.details.length
+      ? `<div style="${F}font-size:12px;line-height:17px;color:#6b7280;font-weight:normal;padding-top:2px;mso-line-height-rule:exactly;">${escHtml(g.details.join(" · "))}</div>`
+      : "";
+    return `<tr>
+        <td width="16" valign="top" style="${F}width:16px;padding:9px 0 9px 10px;font-size:15px;line-height:19px;color:#166534;${border}">&#8226;</td>
+        <td valign="top" style="${F}padding:9px 10px 9px 4px;font-size:14px;line-height:19px;color:#111827;font-weight:bold;${border}"><div style="${F}font-size:14px;line-height:19px;color:#111827;font-weight:bold;">${escHtml(g.title)}</div>${detail}</td>
+      </tr>`;
+  }).join("");
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin-top:8px">
+    <tr><td colspan="2" style="${F}padding:6px 10px;font-size:11px;font-weight:bold;text-transform:uppercase;color:#6b7280;background:#f9fafb;border-bottom:1px solid #e5e7eb">Detalle del pedido</td></tr>
+    ${rows}${extra.length ? `<tr><td colspan="2" style="padding:4px 10px 8px">${EMAIL_UI.kvTable(extra)}</td></tr>` : ""}
+    <tr><td colspan="2" style="padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse"><tr>
+      <td style="${F}padding:12px 10px;font-size:15px;font-weight:bold;color:${ACCENT};background:${ACCENT_BG}">Total</td>
+      <td align="right" style="${F}padding:12px 10px;font-size:16px;font-weight:bold;color:${ACCENT};background:${ACCENT_BG};text-align:right">${escHtml(total)}</td></tr></table></td></tr></table>`;
+}
+
+/** Arnie's Express: mismas viñetas en la versión de texto plano. */
+function arniesExpressBulletsText(groups) {
+  const out = [];
+  for (const g of groups) {
+    out.push(`• ${g.title}`);
+    if (g.details.length) out.push(`   ${g.details.join(" · ")}`);
+  }
+  return out;
+}
+
 function buildArniesExpressPedidoEmail(p) {
   p = { ...p };
+  if (Array.isArray(p.pedido)) p.pedido = p.pedido.map((x) => String(x ?? "")).join("\n"); // pedido como lista → una línea por ítem
   const ts = guatemalaTimestamp();
   const parsed = parseArniesPedido(p.pedido);
   if (!p.rtn_numero && parsed.rtn) p.rtn_numero = parsed.rtn;
@@ -1837,8 +2136,12 @@ function buildArniesExpressPedidoEmail(p) {
     ? `MODIFICACIÓN DE PEDIDO: ${who}`
     : (subjectNombre ? `Nuevo pedido - ${subjectNombre}` : "Nuevo pedido");
 
-  // Express no muestra en el correo las filas de tipo, forma de pago ni hora
+  // Express no muestra en el correo las filas de tipo ni forma de pago
   // (el agente puede seguir enviando esos params; no se renderizan).
+  // «Hora para recoger» solo aparece cuando el cliente pidió una hora específica.
+  const horaRaw = String(p.hora_estimada || p.hora_recogida || "").trim();
+  const horaNorm = horaRaw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").replace(/[.!]+$/, "").trim();
+  const horaEspecifica = Boolean(horaRaw) && !["lo antes posible", "antes posible", "asap", "no indicada", "no indicado", "n/a", "na", "ninguna", "ninguno", "no"].includes(horaNorm);
   const totalStr = rossoMoney(p.total);
   const tel = String(p.telefono || "");
   const telFmt = tel.length === 8 ? `${tel.slice(0, 4)}-${tel.slice(4)}` : tel;
@@ -1862,7 +2165,7 @@ function buildArniesExpressPedidoEmail(p) {
     if (nota && nota !== "Ninguno") extraRows = [["Nota general", nota]];
   }
 
-  const items = arniesExpressFormatItems(parsed.items.filter((it) => {
+  const detailGroups = arniesExpressBulletGroups(parsed.items.filter((it) => {
     const s = String(it).trim();
     if (/^\s*[-–—*·•]?\s*(cantidad|precio unitario|subtotal)\s*:/i.test(s)) return false;
     if (/^\s*[-–—*·•]?\s*extra\s*(:.*)?$/i.test(s)) return false;
@@ -1876,8 +2179,9 @@ function buildArniesExpressPedidoEmail(p) {
     `Teléfono: ${telFmt || p.telefono}`,
     "",
     isMod ? "MODIFICACIÓN DE PEDIDO" : "PEDIDO",
+    ...(horaEspecifica ? [`Hora para recoger: ${horaRaw}`] : []),
     "Detalle:",
-    items.join("\n"),
+    ...arniesExpressBulletsText(detailGroups),
     ...extraRows.map(([k, v]) => `${k}: ${v}`),
     `Total: ${totalStr}`,
     "",
@@ -1891,7 +2195,7 @@ function buildArniesExpressPedidoEmail(p) {
       ["Nombre", p.nombre],
       ["Teléfono", telFmt],
     ])),
-    card(isMod ? "MODIFICACIÓN DE PEDIDO" : "Pedido", EMAIL_UI.itemsTable(items, totalStr, extraRows)),
+    card(isMod ? "MODIFICACIÓN DE PEDIDO" : "Pedido", (horaEspecifica ? kvTable([["Hora para recoger", horaRaw]]) : "") + arniesExpressBulletsHtml(detailGroups, totalStr, extraRows)),
     card("Factura", kvTable(facturaRows)),
   ];
   if (p.notas) cards.push(EMAIL_UI.notasCard(p.notas));
